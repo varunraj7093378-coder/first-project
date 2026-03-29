@@ -1,0 +1,214 @@
+#include <stdio.h>
+#include <string.h>
+
+#define MAX_SKILLS 10
+
+typedef struct {
+    char  name[32];
+    float difficulty;                 // 0–1
+    float time_to_proficiency_hours;  // e.g., 80
+} Skill;
+
+typedef struct {
+    char  skill_name[32];
+    float demand;     // 0–1
+    float growth;     // 0–1
+    float salary;     // 0–1
+    float volatility; // 0–1
+} MarketSignal;
+
+typedef struct {
+    char  skill_name[32];
+    float level;     // 0–1
+    float interest;  // 0–1
+} UserSkill;
+
+typedef struct {
+    char  current_role[64];
+    char  target_role[64];
+    float weekly_hours;
+    float risk_tolerance; // 0–1
+    UserSkill skills[MAX_SKILLS];
+    int  skill_count;
+} UserProfile;
+
+typedef struct {
+    char  name[32];
+    float market_reward;
+    float risk;
+    float fit;
+    float time_eff;
+    float utility;
+    float utility_norm;
+    float hours;
+} SkillScore;
+
+/* ---------- Helper lookups ---------- */
+
+float get_user_level(const UserProfile *user, const char *skill_name) {
+    for (int i = 0; i < user->skill_count; i++) {
+        if (strcmp(user->skills[i].skill_name, skill_name) == 0)
+            return user->skills[i].level;
+    }
+    return 0.0f;
+}
+
+float get_user_interest(const UserProfile *user, const char *skill_name) {
+    for (int i = 0; i < user->skill_count; i++) {
+        if (strcmp(user->skills[i].skill_name, skill_name) == 0)
+            return user->skills[i].interest;
+    }
+    return 0.5f; // neutral default
+}
+
+const MarketSignal* find_market_signal(const MarketSignal *signals, int n, const char *skill_name) {
+    for (int i = 0; i < n; i++) {
+        if (strcmp(signals[i].skill_name, skill_name) == 0)
+            return &signals[i];
+    }
+    return NULL;
+}
+
+/* Very simple role alignment: if skill name appears in target_role string, boost it */
+float role_alignment_score(const char *skill_name, const char *target_role) {
+    if (strstr(target_role, "Full Stack") && 
+        (strcmp(skill_name, "React") == 0 || strcmp(skill_name, "Node.js") == 0))
+        return 1.0f;
+    if (strstr(target_role, "Backend") && strcmp(skill_name, "Node.js") == 0)
+        return 1.0f;
+    return 0.3f; // weak default alignment
+}
+
+/* Map numeric to label */
+const char* label_from_score(float x) {
+    if (x < 0.34f) return "Low";
+    if (x < 0.67f) return "Medium";
+    return "High";
+}
+
+/* ---------- Core engine ---------- */
+
+int main(void) {
+    /* 1. Define skills universe */
+    Skill skills[] = {
+        {"React",   0.6f, 80.0f},
+        {"Node.js", 0.5f, 70.0f},
+        {"Rust",    0.8f, 120.0f},
+        {"PHP",     0.4f, 60.0f}
+    };
+    int skill_count = 4;
+
+    /* 2. Market signals (dummy data) */
+    MarketSignal signals[] = {
+        {"React",   0.85f, 0.70f, 0.80f, 0.40f},
+        {"Node.js", 0.80f, 0.60f, 0.75f, 0.30f},
+        {"Rust",    0.65f, 0.80f, 0.85f, 0.70f},
+        {"PHP",     0.50f, 0.30f, 0.40f, 0.20f}
+    };
+    int signal_count = 4;
+
+    /* 3. User profile (example) */
+    UserProfile user = {
+        .current_role = "Backend Engineer",
+        .target_role  = "Full Stack Engineer",
+        .weekly_hours = 10.0f,
+        .risk_tolerance = 0.4f, // risk-averse
+        .skill_count = 4
+    };
+    strcpy(user.skills[0].skill_name, "React");
+    user.skills[0].level = 0.3f;
+    user.skills[0].interest = 0.9f;
+
+    strcpy(user.skills[1].skill_name, "Node.js");
+    user.skills[1].level = 0.5f;
+    user.skills[1].interest = 0.8f;
+
+    strcpy(user.skills[2].skill_name, "Rust");
+    user.skills[2].level = 0.1f;
+    user.skills[2].interest = 0.7f;
+
+    strcpy(user.skills[3].skill_name, "PHP");
+    user.skills[3].level = 0.7f;
+    user.skills[3].interest = 0.3f;
+
+    /* 4. Compute scores */
+    SkillScore scores[MAX_SKILLS];
+    float min_u = 1e9f, max_u = -1e9f;
+
+    for (int i = 0; i < skill_count; i++) {
+        const Skill *sk = &skills[i];
+        const MarketSignal *ms = find_market_signal(signals, signal_count, sk->name);
+        if (!ms) continue;
+
+        float market_reward = 0.5f * ms->demand + 0.3f * ms->growth + 0.2f * ms->salary;
+        float market_risk   = ms->volatility;
+
+        float level   = get_user_level(&user, sk->name);
+        float interest = get_user_interest(&user, sk->name);
+        float gap     = 1.0f - level;
+        float role_align = role_alignment_score(sk->name, user.target_role);
+
+        float fit = 0.4f * interest + 0.3f * gap + 0.3f * role_align;
+
+        float time_eff = user.weekly_hours / sk->time_to_proficiency_hours;
+        if (time_eff > 1.0f) time_eff = 1.0f;
+
+        float effective_risk = market_risk * (1.0f + (0.5f - user.risk_tolerance));
+
+        float utility = 0.35f * market_reward +
+                        0.35f * fit +
+                        0.15f * time_eff -
+                        0.15f * effective_risk;
+
+        strcpy(scores[i].name, sk->name);
+        scores[i].market_reward = market_reward;
+        scores[i].risk          = effective_risk;
+        scores[i].fit           = fit;
+        scores[i].time_eff      = time_eff;
+        scores[i].utility       = utility;
+
+        if (utility < min_u) min_u = utility;
+        if (utility > max_u) max_u = utility;
+    }
+
+    /* 5. Normalize utilities and allocate hours */
+    float total_u = 0.0f;
+    for (int i = 0; i < skill_count; i++) {
+        float u = scores[i].utility;
+        float norm = (u - min_u) / (max_u - min_u + 1e-6f);
+        scores[i].utility_norm = norm;
+        total_u += norm;
+    }
+
+    for (int i = 0; i < skill_count; i++) {
+        if (total_u > 0.0f)
+            scores[i].hours = user.weekly_hours * (scores[i].utility_norm / total_u);
+        else
+            scores[i].hours = 0.0f;
+    }
+
+    /* 6. Print recommendations */
+    printf("Skill Investment Portfolio (%.1f hours/week)\n", user.weekly_hours);
+    printf("Target role: %s\n\n", user.target_role);
+
+    for (int i = 0; i < skill_count; i++) {
+        SkillScore *s = &scores[i];
+
+        const char *reward_label = label_from_score(s->market_reward);
+        const char *risk_label   = label_from_score(s->risk);
+
+        const char *action;
+        if (s->utility_norm > 0.66f)      action = "Invest more";
+        else if (s->utility_norm > 0.33f) action = "Maintain";
+        else                              action = "Reduce";
+
+        printf("Skill: %s\n", s->name);
+        printf("  Allocated hours: %.2f h/week\n", s->hours);
+        printf("  Market reward: %s (%.2f)\n", reward_label, s->market_reward);
+        printf("  Risk: %s (%.2f)\n", risk_label, s->risk);
+        printf("  Fit: %.2f, Time efficiency: %.2f\n", s->fit, s->time_eff);
+        printf("  Recommendation: %s in %s\n\n", action, s->name);
+    }
+
+    return 0;
+}
